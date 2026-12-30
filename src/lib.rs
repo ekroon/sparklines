@@ -91,15 +91,15 @@ where
         })
     }
 
-    /// Convert a slice of `f64` values into a String representing a sparkline.
+    /// Return an iterator yielding the sparkline characters for `data`.
     ///
     /// # Example
     /// ```
     /// let spark: sparklines::StringSpark = sparklines::StringSpark::new(&sparklines::TICKS).unwrap();
-    /// assert_eq!(spark.spark(&[1.0,2.0,3.0]), "▁▅█");
+    /// let chars: Vec<char> = spark.spark_iter(&[1.0, 2.0, 3.0]).collect();
+    /// assert_eq!(chars, vec!['▁', '▅', '█']);
     /// ```
-    pub fn spark(&self, data: &[f64]) -> String {
-        let mut result = String::with_capacity(data.len() * 4);
+    pub fn spark_iter<'b>(&'b self, data: &'b [f64]) -> SparkIter<'a, 'b, I::Indexer> {
         let mut min: Option<&f64> = self.min.as_ref();
         let mut max: Option<&f64> = self.max.as_ref();
         if min.is_none() || max.is_none() {
@@ -123,21 +123,78 @@ where
                 }
             }
         }
-        if let (Some(min), Some(max)) = (min, max) {
-            if min.eq(max) {
-                data.iter().for_each(|_| {
-                    result.push(self.ticks[self.middle_idx]);
-                })
-            } else {
-                let indexer = self.build_indexer.build_indexer(*min, *max, self.ticks);
-                data.iter().for_each(|v| {
+        let mode = match (min, max) {
+            (Some(min), Some(max)) if min.eq(max) => SparkIterMode::Constant(self.ticks[self.middle_idx]),
+            (Some(min), Some(max)) => {
+                SparkIterMode::Indexed(self.build_indexer.build_indexer(*min, *max, self.ticks))
+            }
+            _ => SparkIterMode::Empty,
+        };
+        SparkIter {
+            data: data.iter(),
+            ticks: self.ticks,
+            mode,
+        }
+    }
+
+    /// Convert a slice of `f64` values into a String representing a sparkline.
+    ///
+    /// # Example
+    /// ```
+    /// let spark: sparklines::StringSpark = sparklines::StringSpark::new(&sparklines::TICKS).unwrap();
+    /// assert_eq!(spark.spark(&[1.0,2.0,3.0]), "▁▅█");
+    /// ```
+    pub fn spark(&self, data: &[f64]) -> String {
+        self.spark_iter(data).collect()
+    }
+}
+
+enum SparkIterMode<X> {
+    Empty,
+    Constant(char),
+    Indexed(X),
+}
+
+/// Iterator yielding sparkline characters produced by [`StringSpark::spark_iter`].
+pub struct SparkIter<'a, 'b, X>
+where
+    X: Indexer<f64, usize>,
+{
+    data: std::slice::Iter<'b, f64>,
+    ticks: &'a [char],
+    mode: SparkIterMode<X>,
+}
+
+impl<'a, 'b, X> Iterator for SparkIter<'a, 'b, X>
+where
+    X: Indexer<f64, usize>,
+{
+    type Item = char;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match &self.mode {
+            SparkIterMode::Empty => None,
+            SparkIterMode::Constant(ch) => self.data.next().map(|_| *ch),
+            SparkIterMode::Indexed(indexer) => {
+                for &v in self.data.by_ref() {
                     if !v.is_nan() {
-                        result.push(self.ticks[indexer.index(*v)]);
+                        return Some(self.ticks[indexer.index(v)]);
                     }
-                });
+                }
+                None
             }
         }
-        result
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match &self.mode {
+            SparkIterMode::Empty => (0, Some(0)),
+            SparkIterMode::Constant(_) => {
+                let len = self.data.len();
+                (len, Some(len))
+            }
+            SparkIterMode::Indexed(_) => (0, Some(self.data.len())),
+        }
     }
 }
 
